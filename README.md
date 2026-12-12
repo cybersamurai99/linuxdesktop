@@ -5,7 +5,7 @@ A collection of scripts for setting up and optimizing Linux distributions, prima
 ## Scripts
 
 ### Desktop Setup
-- **[Setup-Fedora.sh](./Setup-Fedora.sh)**: A multi-stage setup for Fedora 43/44. Features include DNF optimization, NVIDIA driver installation (with akmod waiting), multimedia codecs, and common app installation (Steam, VS Code, Docker).
+- **[Setup-Fedora.sh](./Setup-Fedora.sh)**: A Fedora 45-only multi-stage setup. Features include RPM Fusion's current stable NVIDIA driver, multimedia codecs, Flatpak apps, VS Code, Docker, and development tools. Review the script before running; it reboots between setup stages. Secure Boot users must configure NVIDIA module signing before installing the driver.
 - **[ubuntu25.10-gemini.sh](./ubuntu25.10-gemini.sh)**: Quick setup for Ubuntu 25.10, including NVIDIA 565 drivers, gaming essentials (MangoHud, GameMode), and memory mapping optimizations.
 - **[cachyos-gemini.sh](./cachyos-gemini.sh)**: Optimization script for CachyOS. Enables Wayland Explicit Sync for NVIDIA and installs CachyOS-specific gaming meta-packages.
 

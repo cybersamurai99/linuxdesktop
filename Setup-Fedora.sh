@@ -27,6 +27,8 @@ MAGENTA='\033[35m'
 CYAN='\033[36m'
 WHITE='\033[97m'
 
+STATE_FILE="$HOME/.fedora_setup_stage"
+
 cleanup() {
     local exit_code=$?
     if [[ $exit_code -ne 0 && -f "$STATE_FILE" ]]; then
@@ -36,7 +38,9 @@ cleanup() {
     exit $exit_code
 }
 
-trap cleanup EXIT SIGINT SIGTERM
+trap cleanup EXIT
+trap 'exit 130' SIGINT
+trap 'exit 143' SIGTERM
 
 info(){ echo -e "${CYAN}${1}${NC}"; }
 success(){ echo -e "${GREEN}${1}${NC}"; }
@@ -49,13 +53,7 @@ pause() {
     echo
 }
 
-info "${ICON_ROCKET} Starting Fedora 43 Gaming Setup for RTX 4090..."
-info "This is a multi-stage setup script. It will reboot your system multiple times to ensure proper driver installation and configuration."
-
-pause
-
 # Path to the state file to track progress across reboots
-STATE_FILE="$HOME/.fedora_setup_stage"
 [ ! -f "$STATE_FILE" ] && echo "1" > "$STATE_FILE"
 
 STAGE=$(cat "$STATE_FILE")
@@ -108,22 +106,17 @@ set_stage_and_reboot() {
 stage_one() {
     info "${ICON_REFRESH} --- STAGE 1: Repository Setup and System Update ---"
 
-    if [ ! -f /etc/sudoers.d/$USER ]; then
-        info "Configuring passwordless sudo..."
-        echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/$USER >/dev/null && sudo chmod 0440 /etc/sudoers.d/$USER
-    fi
-
     info "${ICON_LIGHTNING} Optimizing DNF5..."
     if ! grep -q "max_parallel_downloads" /etc/dnf/dnf.conf; then
         sudo sed -i 's/\[main\]/\[main\]\nmax_parallel_downloads=10/' /etc/dnf/dnf.conf
     fi
 
-    sudo dnf5 install -y \
+    sudo dnf5 install --refresh -y \
         https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm \
         https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm
 
     sudo dnf5 group upgrade core -y
-    sudo dnf5 update -y
+    sudo dnf5 upgrade --refresh -y
 
     set_stage_and_reboot 2 "System updated. Rebooting to initialize new kernel..."
 }
@@ -135,8 +128,7 @@ stage_two() {
     sudo fwupdmgr get-updates -y
     sudo fwupdmgr update -y
 
-    flatpak remote-delete fedora --force
-    flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+    flatpak remote-add --if-not-exists --system flathub https://flathub.org/repo/flathub.flatpakrepo
 
     set_stage_and_reboot 3 "Firmware updated. Rebooting to apply hardware changes..."
 }
@@ -144,31 +136,18 @@ stage_two() {
 stage_three() {
     info "${ICON_GAME} --- STAGE 3: NVIDIA Driver Installation ---"
 
-    sudo dnf5 install -y kernel-devel kernel-headers gcc make dkms acpid \
-        libglvnd-glx libglvnd-opengl libglvnd-devel pkgconfig
+    warn "If Secure Boot is enabled, configure RPM Fusion's NVIDIA module signing before continuing."
+    info "Installing RPM Fusion's current stable driver; its open kernel module is the default on supported GPUs."
+    sudo dnf5 install --refresh -y akmod-nvidia xorg-x11-drv-nvidia-cuda
+    sudo dnf5 mark user akmod-nvidia
 
-    if [ ! -f /etc/rpm/macros.nvidia-kmod ]; then
-        sudo sh -c 'echo "%_with_kmod_nvidia_open 1" > /etc/rpm/macros.nvidia-kmod'
+    info "Building the NVIDIA kernel module for the running kernel..."
+    sudo akmods --force --kernels "$(uname -r)"
+    if ! modinfo -k "$(uname -r)" -F version nvidia >/dev/null 2>&1; then
+        err "${ICON_ERROR} NVIDIA module build failed. Check 'journalctl -u akmods' before retrying."
+        exit 1
     fi
-
-    sudo dnf5 install -y akmod-nvidia xorg-x11-drv-nvidia-cuda
-
-    info "Waiting for Akmods to build the Nvidia kernel module..."
-    warn "This can take 5-10 minutes. Do not cancel."
-
-    # More robust waiting for akmod-nvidia
-    for i in {1..60}; do
-        if modinfo nvidia >/dev/null 2>&1; then
-            success "${ICON_CHECK} Nvidia module built successfully."
-            break
-        fi
-        info "Still building ($i/60)..."
-        sleep 10
-    done
-
-    if ! modinfo nvidia >/dev/null 2>&1; then
-        err "${ICON_ERROR} Nvidia module build timed out or failed. Please check 'journalctl -u akmods'."
-    fi
+    success "${ICON_CHECK} NVIDIA module is built for the running kernel."
 
     info "${ICON_BRAIN} Tweaking system for 4090 performance..."
     if [ ! -f /etc/sysctl.d/90-gaming.conf ] || ! grep -q "vm.max_map_count=2147483642" /etc/sysctl.d/90-gaming.conf; then
@@ -184,25 +163,18 @@ stage_four() {
 
     info "Configuring multimedia codecs..."
     sudo dnf5 swap -y ffmpeg-free ffmpeg --allowerasing
-    sudo dnf5 install -y gstreamer1-plugins-{bad-\*,good-\*,base} \
-        gstreamer1-plugin-openh264 gstreamer1-libav lame\* \
-        libavcodec-freeworld \
-        --exclude=gstreamer1-plugins-bad-free-devel
-    sudo dnf5 group install -y multimedia sound-and-video
-    sudo dnf5 install -y ffmpeg-libs libva libva-utils libva-nvidia-driver
+    sudo dnf5 install -y @multimedia --setopt=install_weak_deps=False \
+        --exclude=PackageKit-gstreamer-plugin
+    sudo dnf5 install -y libva-nvidia-driver
     sudo dnf5 config-manager set-enabled fedora-cisco-openh264
-    sudo dnf5 update -y
+    sudo dnf5 upgrade --refresh -y
 
-    info "Installing fonts..."
-    sudo dnf5 install -y curl cabextract xorg-x11-font-utils fontconfig
-    if ! fc-list | grep -qi "times new roman"; then
-        sudo rpm -i --nodigest --nosignature https://downloads.sourceforge.net/project/mscorefonts2/rpms/msttcore-fonts-installer-2.6-1.noarch.rpm || true
-        sudo fc-cache -fv
-    fi
+    info "Installing Microsoft-compatible metric fonts..."
+    sudo dnf5 install -y liberation-fonts
 
     info "Installing utility apps..."
     sudo dnf5 install -y fuse fuse-libs steam vlc easyeffects
-    flatpak install -y flathub it.mijorus.gearlever com.github.tchx84.Flatseal
+    flatpak install --system -y flathub it.mijorus.gearlever com.github.tchx84.Flatseal
 
     info "Setting up Flatpak auto-updates..."
     sudo tee /etc/systemd/system/flatpak-update.service > /dev/null <<'EOF'
@@ -235,28 +207,38 @@ EOF
 
     info "Installing Development Tools..."
     # Git & GCM
-    sudo dnf5 install -y git git-credential-libsecret
+    sudo dnf5 install -y git
     if ! dnf5 copr list | grep -q "matthickford/git-credential-manager"; then
         sudo dnf5 copr enable -y matthickford/git-credential-manager
     fi
     sudo dnf5 install -y git-credential-manager
     git config --global credential.helper "/usr/bin/git-credential-manager"
-    git config --global credential.credentialStore libsecret
+    git config --global credential.credentialStore secretservice
 
     # VS Code
     if [ ! -f /etc/yum.repos.d/vscode.repo ]; then
         sudo rpm --import https://packages.microsoft.com/keys/microsoft.asc
-        sudo sh -c 'echo -e "[code]\nname=Visual Studio Code\nbaseurl=https://packages.microsoft.com/yumrepos/vscode\nenabled=1\ngpgcheck=1\ngpgkey=https://packages.microsoft.com/keys/microsoft.asc" > /etc/yum.repos.d/vscode.repo'
+        sudo tee /etc/yum.repos.d/vscode.repo >/dev/null <<'EOF'
+[code]
+name=Visual Studio Code
+baseurl=https://packages.microsoft.com/yumrepos/vscode
+enabled=1
+autorefresh=1
+type=rpm-md
+gpgcheck=1
+gpgkey=https://packages.microsoft.com/keys/microsoft.asc
+EOF
     fi
-    sudo dnf5 install -y code
+    sudo dnf5 install --refresh -y code
 
     # Docker (Repo based)
-    if ! dnf5 repolist | grep -q "docker-ce"; then
-        sudo dnf5 config-manager add-repo https://download.docker.com/linux/fedora/docker-ce.repo
+    if [ ! -f /etc/yum.repos.d/docker-ce.repo ]; then
+        sudo dnf5 config-manager addrepo --from-repofile https://download.docker.com/linux/fedora/docker-ce.repo
     fi
     sudo dnf5 install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     sudo systemctl enable --now docker
-    sudo usermod -aG docker $USER
+    warn "Docker group membership grants root-equivalent privileges."
+    sudo usermod -aG docker "$USER"
 
     sudo dnf5 autoremove -y
     sudo dnf5 clean all
@@ -267,7 +249,7 @@ EOF
 finalize_setup() {
     rm "$STATE_FILE"
     echo -e "${BOLD}${GREEN}----------------------------------------------------${NC}"
-    success "${ICON_CHECK} SETUP COMPLETE! Your Fedora 43 system is ready."
+    success "${ICON_CHECK} SETUP COMPLETE! Your Fedora 45 system is ready."
     echo -e "${BOLD}${GREEN}----------------------------------------------------${NC}"
 }
 
@@ -287,6 +269,15 @@ dispatch_stage() {
 
 main() {
     parse_args "$@"
+
+    if [[ "$(rpm -E %fedora)" != "45" ]]; then
+        err "${ICON_ERROR} This script supports Fedora 45 only."
+        exit 1
+    fi
+
+    info "${ICON_ROCKET} Starting Fedora 45 Gaming Setup for RTX 4090..."
+    info "This multi-stage setup reboots the system to apply updates and configure drivers."
+    pause
 
     if [[ -n "$OVERRIDE_STAGE" ]]; then
         dispatch_stage "$OVERRIDE_STAGE"
