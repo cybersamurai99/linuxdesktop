@@ -125,8 +125,17 @@ stage_two() {
     info "${ICON_PACKAGE} --- STAGE 2: Firmware and Flatpak Configuration ---"
 
     sudo fwupdmgr refresh --force
-    sudo fwupdmgr get-updates -y
-    sudo fwupdmgr update -y
+    local firmware_status
+    if sudo fwupdmgr get-updates -y; then
+        sudo fwupdmgr update -y || {
+            firmware_status=$?
+            [[ $firmware_status -eq 2 ]] || return "$firmware_status"
+        }
+    else
+        firmware_status=$?
+        [[ $firmware_status -eq 2 ]] || return "$firmware_status"
+        info "No firmware updates available."
+    fi
 
     flatpak remote-add --if-not-exists --system flathub https://flathub.org/repo/flathub.flatpakrepo
 
@@ -166,7 +175,7 @@ stage_four() {
     sudo dnf5 install -y @multimedia --setopt=install_weak_deps=False \
         --exclude=PackageKit-gstreamer-plugin
     sudo dnf5 install -y libva-nvidia-driver
-    sudo dnf5 config-manager set-enabled fedora-cisco-openh264
+    sudo dnf5 config-manager enable fedora-cisco-openh264
     sudo dnf5 upgrade --refresh -y
 
     info "Installing Microsoft-compatible metric fonts..."
@@ -174,7 +183,13 @@ stage_four() {
 
     info "Installing utility apps..."
     sudo dnf5 install -y fuse fuse-libs steam vlc easyeffects
-    flatpak install --system -y flathub it.mijorus.gearlever com.github.tchx84.Flatseal
+    flatpak install --system -y flathub com.github.tchx84.Flatseal
+
+    info "Installing Enpass..."
+    if [ ! -f /etc/yum.repos.d/enpass-yum.repo ]; then
+        sudo dnf5 config-manager addrepo --from-repofile https://yum.enpass.io/enpass-yum.repo
+    fi
+    sudo dnf5 install -y enpass
 
     info "Setting up Flatpak auto-updates..."
     sudo tee /etc/systemd/system/flatpak-update.service > /dev/null <<'EOF'
@@ -206,14 +221,8 @@ EOF
     sudo dracut --force && echo "Initramfs rebuilt successfully."
 
     info "Installing Development Tools..."
-    # Git & GCM
+    # Git
     sudo dnf5 install -y git
-    if ! dnf5 copr list | grep -q "matthickford/git-credential-manager"; then
-        sudo dnf5 copr enable -y matthickford/git-credential-manager
-    fi
-    sudo dnf5 install -y git-credential-manager
-    git config --global credential.helper "/usr/bin/git-credential-manager"
-    git config --global credential.credentialStore secretservice
 
     # VS Code
     if [ ! -f /etc/yum.repos.d/vscode.repo ]; then
@@ -278,6 +287,10 @@ main() {
     info "${ICON_ROCKET} Starting Fedora 45 Gaming Setup for RTX 4090..."
     info "This multi-stage setup reboots the system to apply updates and configure drivers."
     pause
+
+    info "Configuring passwordless sudo for nico..."
+    printf '%s\n' 'nico ALL=(ALL:ALL) NOPASSWD: ALL' | sudo visudo -cf -
+    printf '%s\n' 'nico ALL=(ALL:ALL) NOPASSWD: ALL' | sudo install -o root -g root -m 0440 /dev/stdin /etc/sudoers.d/nico
 
     if [[ -n "$OVERRIDE_STAGE" ]]; then
         dispatch_stage "$OVERRIDE_STAGE"
